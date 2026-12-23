@@ -1,0 +1,15 @@
+# DeepSeek Harness bundle patch for dsh-side-chat
+# 纯后端 /side (/btw) 旁路快问插件：独立零工具推理，不污染主线历史与 KV Cache
+# provider / model 留空时会自动继承最近主线会话正在使用的模型；也可显式指定更快的轻量模型
+- insert:
+    - id: side-chat
+      name: dsh-side-chat
+      config:
+        maxContextChars: 12000
+        contextRecentTurns: 6
+        maxHistoryItems: 50
+        persistHistory: true
+        # 如需固定走更快的轻量模型，取消下方注释：
+        # provider: ai
+        # model: deepseek-flash
+        # reasoningEffort: low
