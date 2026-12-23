@@ -300,6 +300,7 @@ export class SideChatRunner {
         },
       ],
       tools: [],
+      ...(opts.signal ? { signal: opts.signal } : {}),
     }
 
     const startedAt = Date.now()
@@ -361,5 +362,42 @@ export class SideChatRunner {
     } catch {
       // ignore disk failure
     }
+  }
+}
+
+/**
+ * 处理 DSH 原生斜杠命令（/side、/btw）的一次调用。
+ * 返回 CommandResult 形状：{ kind: 'success' | 'error', text }。
+ */
+export async function runSideCommand(runner, llmSvc, invocation, opts = {}) {
+  const rawInput = String(invocation?.rawInput || '').trim()
+  if (!rawInput) {
+    return { kind: 'error', text: '用法：/side <问题>（/btw 为同义命令）' }
+  }
+  if (invocation?.signal?.aborted) {
+    return { kind: 'error', text: '已取消。' }
+  }
+
+  const agentId = String(
+    invocation?.agent?.id ?? invocation?.agent?.session?.id ?? '',
+  ).trim()
+  const includeSession = opts.includeSessionContext !== false
+
+  try {
+    const res = await runner.ask(llmSvc, {
+      question: rawInput,
+      sessionId: includeSession && agentId ? agentId : undefined,
+      signal: invocation?.signal,
+    })
+    const meta = `旁路通道 \`${res.provider}/${res.model}\` · ${(res.durationMs / 1000).toFixed(2)}s`
+    return {
+      kind: 'success',
+      text: `${res.answer || '（模型未返回文本内容）'}\n\n---\n*${meta}*`,
+    }
+  } catch (err) {
+    if (invocation?.signal?.aborted) {
+      return { kind: 'error', text: '已取消。' }
+    }
+    return { kind: 'error', text: err instanceof Error ? err.message : String(err) }
   }
 }

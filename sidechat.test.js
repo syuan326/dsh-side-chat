@@ -9,6 +9,7 @@ import {
   buildSideChatConfig,
   parseSideCommand,
   readSessionContextSnapshot,
+  runSideCommand,
 } from './sidechat.js'
 
 test('dsh-side-chat: parseSideCommand, bounded zstd context snapshot, and isolated zero-tool stream', async () => {
@@ -91,6 +92,22 @@ test('dsh-side-chat: parseSideCommand, bounded zstd context snapshot, and isolat
 
   const persisted = await fs.readFile(config.historyFile, 'utf8')
   assert.match(persisted, /确认一下上游端口/)
+
+  // 原生斜杠命令处理器：自动带上当前会话只读背景，并返回 CommandResult 形状
+  const cmdResult = await runSideCommand(runner, mockLlm, {
+    rawInput: '再确认一次上游端口',
+    agent: { id: sid },
+    signal: new AbortController().signal,
+  })
+  assert.equal(cmdResult.kind, 'success')
+  assert.match(cmdResult.text, /上游指向 3080/)
+  assert.match(cmdResult.text, /旁路通道/)
+  assert.match(capturedOptions.messages[0].content[0].text, /127\.0\.0\.1:3080/)
+  assert.deepEqual(capturedOptions.tools, [])
+
+  const emptyCmd = await runSideCommand(runner, mockLlm, { rawInput: '   ', agent: { id: sid } })
+  assert.equal(emptyCmd.kind, 'error')
+  assert.match(emptyCmd.text, /用法/)
 
   await fs.rm(root, { recursive: true, force: true })
 })

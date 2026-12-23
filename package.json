@@ -1,6 +1,6 @@
 {
   "name": "dsh-side-chat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DeepSeek Harness headless /side (/btw) side-channel assistant: ask quick tangent questions using an isolated zero-tool LLM stream without polluting main session history or KV cache.",
   "type": "module",
   "main": "index.js",

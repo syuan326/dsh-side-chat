@@ -1,6 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import Schema from '@deepseek-ai/schemastery'
-import { SideChatRunner, buildSideChatConfig } from './sidechat.js'
+import { SideChatRunner, buildSideChatConfig, runSideCommand } from './sidechat.js'
 
 export const name = 'dsh-side-chat'
 export const inject = ['tools', 'llm']
@@ -146,6 +146,33 @@ export function apply(ctx, rawConfig = {}) {
       },
     }),
   )
+
+  // 3. 注册 DSH 原生斜杠命令：/side 与 /btw
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['commands'], (cmdCtx) => {
+      const registerCommand = (commandName, description) =>
+        cmdCtx.commands.register({
+          name: commandName,
+          description,
+          input: { hint: '<问题>' },
+          handler: (invocation) => runSideCommand(runner, ctx.llm, invocation),
+        })
+
+      const disposers = [
+        registerCommand('side', '旁路快问：独立零工具问答，不进入主线历史与 KV Cache'),
+        registerCommand('btw', '旁路快问（/side 的别名）'),
+      ]
+      cmdCtx.effect?.(() => () => {
+        for (const dispose of disposers) {
+          try {
+            if (typeof dispose === 'function') dispose()
+          } catch {
+            // ignore dispose errors
+          }
+        }
+      })
+    })
+  }
 
   log.info(`[${name}] loaded (defaultRoute=${config.provider && config.model ? `${config.provider}/${config.model}` : 'auto-inherit'})`)
 }
