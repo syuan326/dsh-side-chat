@@ -25,7 +25,9 @@ test('dsh-side-chat: parseSideCommand, bounded zstd context snapshot, and isolat
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-sidechat-test-'))
   const sessionsDir = path.join(root, 'sessions')
-  await fs.mkdir(sessionsDir, { recursive: true })
+  // 模拟 DSH 0.3 真实布局：sessions/<workspace-key>/<sessionId>/session.v4.jsonl.zstd
+  const sessionDir = path.join(sessionsDir, '--root-demo--', 'sess-main-ctx')
+  await fs.mkdir(sessionDir, { recursive: true })
 
   // 写入一条多帧 zstd（若运行时不支持则写明文）测试主线背景只读摘取
   const sid = 'sess-main-ctx'
@@ -47,14 +49,14 @@ test('dsh-side-chat: parseSideCommand, bounded zstd context snapshot, and isolat
   const hasZstd = typeof zlib.zstdCompressSync === 'function' && typeof zlib.zstdDecompressSync === 'function'
   if (hasZstd) {
     await fs.writeFile(
-      path.join(sessionsDir, `${sid}.jsonl.zstd`),
+      path.join(sessionDir, 'session.v4.jsonl.zstd'),
       Buffer.concat([
         zlib.zstdCompressSync(Buffer.from(headerLine, 'utf8')),
         zlib.zstdCompressSync(Buffer.from(bodyLines, 'utf8')),
       ]),
     )
   } else {
-    await fs.writeFile(path.join(sessionsDir, `${sid}.jsonl`), headerLine + bodyLines, 'utf8')
+    await fs.writeFile(path.join(sessionDir, 'session.v4.jsonl'), headerLine + bodyLines, 'utf8')
   }
 
   const config = buildSideChatConfig({ dshHome: root, persistHistory: true })
@@ -108,6 +110,86 @@ test('dsh-side-chat: parseSideCommand, bounded zstd context snapshot, and isolat
   const emptyCmd = await runSideCommand(runner, mockLlm, { rawInput: '   ', agent: { id: sid } })
   assert.equal(emptyCmd.kind, 'error')
   assert.match(emptyCmd.text, /用法/)
+
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+test('dsh-side-chat: repeated /btw commands stream separate command/done updates', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-sidechat-stream-'))
+  const config = buildSideChatConfig({
+    dshHome: root,
+    persistHistory: false,
+    streamIntervalMs: 50,
+  })
+  const runner = new SideChatRunner(config)
+  runner.observeRoute({ provider: 'ai', model: 'flash-test' })
+
+  const appended = []
+  const makeSession = () => ({
+    append(type, data) {
+      appended.push({ type, data })
+      return { type, data }
+    },
+  })
+  const makeLlm = (parts) => ({
+    stream() {
+      return (async function* () {
+        for (const part of parts) {
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          yield { type: 'text-delta', text: part }
+        }
+        yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }
+      })()
+    },
+  })
+
+  const first = await runSideCommand(
+    runner,
+    makeLlm(['甲'.repeat(120), '乙'.repeat(120), '丙'.repeat(120)]),
+    {
+      commandId: 'cmd-stream-1',
+      rawInput: '第一问',
+      agent: { session: makeSession() },
+      signal: new AbortController().signal,
+    },
+  )
+  assert.equal(first.kind, 'success')
+  const firstPartials = appended.filter((item) => item.data.commandId === 'cmd-stream-1')
+  assert.ok(firstPartials.length >= 2, 'one /btw should emit several live updates')
+  assert.ok(firstPartials.every((item) => item.type === 'command/done' && item.data.kind === 'success'))
+  for (let i = 1; i < firstPartials.length; i++) {
+    assert.ok(firstPartials[i].data.text.length > firstPartials[i - 1].data.text.length)
+  }
+  assert.ok(!firstPartials.at(-1).data.text.includes('旁路通道'), 'live partials carry only the answer')
+
+  const second = await runSideCommand(
+    runner,
+    makeLlm(['第二问', '的回答']),
+    {
+      commandId: 'cmd-stream-2',
+      rawInput: '第二问',
+      agent: { session: makeSession() },
+      signal: new AbortController().signal,
+    },
+  )
+  assert.equal(second.kind, 'success')
+  const secondPartials = appended.filter((item) => item.data.commandId === 'cmd-stream-2')
+  assert.ok(secondPartials.length >= 1, 'the second /btw keeps its own live updates')
+  assert.ok(!firstPartials.some((item) => item.data.text.includes('第二问')))
+
+  const noStream = await runSideCommand(
+    runner,
+    makeLlm(['静默']),
+    {
+      commandId: 'cmd-stream-off',
+      rawInput: '关闭流式',
+      agent: { session: makeSession() },
+      signal: new AbortController().signal,
+    },
+    { streaming: false },
+  )
+  assert.equal(noStream.kind, 'success')
+  assert.equal(appended.filter((item) => item.data.commandId === 'cmd-stream-off').length, 0)
 
   await fs.rm(root, { recursive: true, force: true })
 })

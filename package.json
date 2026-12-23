@@ -1,17 +1,19 @@
 {
   "name": "dsh-side-chat",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DeepSeek Harness headless /side (/btw) side-channel assistant: ask quick tangent questions using an isolated zero-tool LLM stream without polluting main session history or KV cache.",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "client.js",
     "sidechat.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -41,6 +43,14 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
     }
   }
 }

@@ -34,6 +34,8 @@ export function buildSideChatConfig(raw = {}) {
     contextRecentTurns: Math.max(1, Math.min(30, Number(raw.contextRecentTurns) || 6)),
     maxHistoryItems: Math.max(10, Math.min(200, Number(raw.maxHistoryItems) || 50)),
     persistHistory: raw.persistHistory !== false,
+    streaming: raw.streaming !== false,
+    streamIntervalMs: Math.max(50, Math.min(2000, Number(raw.streamIntervalMs) || 120)),
   }
 }
 
@@ -105,26 +107,40 @@ async function locateSessionFile(sessionsDir, sessionId) {
   const safeId = String(sessionId || '').trim()
   if (!safeId || safeId.includes('/') || safeId.includes('\\') || safeId.includes('..')) return null
 
-  const directCandidates = [
-    path.join(sessionsDir, `${safeId}.jsonl.zstd`),
-    path.join(sessionsDir, `${safeId}.jsonl`),
-  ]
-  for (const p of directCandidates) {
-    const st = await fs.stat(p).catch(() => null)
-    if (st?.isFile()) return p
+  const flatNames = new Set([`${safeId}.jsonl.zstd`, `${safeId}.jsonl`])
+  const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd)?$/i
+
+  // 会话目录内形如 session.v4.jsonl.zstd（DSH 0.3 真实布局）
+  async function pickInSessionDir(dir) {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    let best = null
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const m = entry.name.match(SESSION_LOG_RE)
+      if (!m) continue
+      const score = Number(m[1] || 0) * 2 + (/\.zstd$/i.test(entry.name) ? 1 : 0)
+      if (!best || score > best.score) {
+        best = { file: path.join(dir, entry.name), score }
+      }
+    }
+    return best?.file || null
   }
 
-  // 回退：向下扫描 2 层子目录
+  // 兼容旧布局（扁平 <sessionId>.jsonl(.zstd)）与 DSH 0.3 布局
+  // （sessions/<workspace-key>/<sessionId>/session.v4.jsonl.zstd）
   async function walk(dir, depth) {
-    if (depth > 2) return null
+    if (depth > 3) return null
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       const full = path.join(dir, entry.name)
+      if (entry.isFile() && flatNames.has(entry.name)) return full
       if (entry.isDirectory()) {
-        const hit = await walk(full, depth + 1)
-        if (hit) return hit
-      } else if (entry.isFile() && (entry.name === `${safeId}.jsonl` || entry.name === `${safeId}.jsonl.zstd`)) {
-        return full
+        if (entry.name === safeId) {
+          const picked = await pickInSessionDir(full)
+          if (picked) return picked
+        }
+        const nested = await walk(full, depth + 1)
+        if (nested) return nested
       }
     }
     return null
@@ -237,7 +253,10 @@ export class SideChatRunner {
       this.lastObservedRoute = {
         provider,
         model,
-        reasoningEffort: typeof route.reasoningEffort === 'string' ? route.reasoningEffort.trim() : '',
+        reasoningEffort:
+          typeof route.reasoningEffort === 'string'
+            ? route.reasoningEffort.trim()
+            : this.lastObservedRoute?.reasoningEffort || '',
       }
     }
   }
@@ -304,24 +323,39 @@ export class SideChatRunner {
     }
 
     const startedAt = Date.now()
-    const chunks = []
+    let answerText = ''
     let usage = null
+
+    const notify = (text) => {
+      if (!text || typeof opts.onText !== 'function') return
+      try {
+        opts.onText(text)
+      } catch {
+        // 进度回调失败不能影响旁路请求本身
+      }
+    }
 
     const stream = llmSvc.stream(requestOptions)
     for await (const chunk of stream) {
       const piece = extractChunkText(chunk)
-      if (piece) chunks.push(piece)
+      if (piece) {
+        answerText += piece
+        notify(answerText)
+      }
       if (chunk?.type === 'usage' && chunk.usage) {
         usage = chunk.usage
       }
-      if (chunk?.type === 'message' && chunk.message && chunks.length === 0) {
+      if (chunk?.type === 'message' && chunk.message && answerText.length === 0) {
         const fallback = extractMessageText(chunk.message)
-        if (fallback) chunks.push(fallback)
+        if (fallback) {
+          answerText = fallback
+          notify(answerText)
+        }
       }
     }
 
     const durationMs = Date.now() - startedAt
-    const answer = chunks.join('').trim()
+    const answer = answerText.trim()
     const record = {
       id: sideSessionId,
       timestamp: new Date().toISOString(),
@@ -382,12 +416,47 @@ export async function runSideCommand(runner, llmSvc, invocation, opts = {}) {
     invocation?.agent?.id ?? invocation?.agent?.session?.id ?? '',
   ).trim()
   const includeSession = opts.includeSessionContext !== false
+  const streaming = opts.streaming !== false && runner?.config?.streaming !== false
+  const streamIntervalMs = Math.max(50, Number(runner?.config?.streamIntervalMs) || 120)
+  const session = invocation?.agent?.session
+  const appendPartial =
+    streaming && typeof session?.append === 'function' && invocation?.commandId
+      ? (text) => {
+          try {
+            session.append('command/done', {
+              commandId: invocation.commandId,
+              kind: 'success',
+              text,
+            })
+          } catch {
+            // 中间进度写不进去时仍然让最终结果正常返回
+          }
+        }
+      : null
+  let lastStreamedLength = 0
+  let lastStreamedAt = 0
+  const onText = appendPartial
+    ? (text) => {
+        const now = Date.now()
+        if (
+          lastStreamedLength > 0 &&
+          text.length - lastStreamedLength < 160 &&
+          now - lastStreamedAt < streamIntervalMs
+        ) {
+          return
+        }
+        lastStreamedLength = text.length
+        lastStreamedAt = now
+        appendPartial(text)
+      }
+    : undefined
 
   try {
     const res = await runner.ask(llmSvc, {
       question: rawInput,
       sessionId: includeSession && agentId ? agentId : undefined,
       signal: invocation?.signal,
+      onText,
     })
     const meta = `旁路通道 \`${res.provider}/${res.model}\` · ${(res.durationMs / 1000).toFixed(2)}s`
     return {

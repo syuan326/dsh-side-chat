@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Side chat (/side)",
-    "description": "Codex-style /side (/btw) quick tangent channel: runs an isolated zero-tool LLM stream (side_ask) with optional bounded main-session context so side questions never pollute main history or bust KV cache."
+    "description": "Codex-style /side (/btw) quick tangent channel: streams each answer into a dedicated result card via /btw /side and runs an isolated zero-tool LLM stream (side_ask) with optional bounded main-session context so side questions never pollute main history or bust KV cache."
   }
 }

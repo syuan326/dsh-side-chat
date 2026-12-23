@@ -17,6 +17,8 @@ export const Config = Schema.object({
   contextRecentTurns: Schema.number().default(6).description('带入主线会话背景时最多摘取最近几轮对话'),
   maxHistoryItems: Schema.number().default(50).description('内存中保留的最近旁路问答条数'),
   persistHistory: Schema.boolean().default(true).description('是否将旁路问答追加记录到本地 JSONL 文件'),
+  streaming: Schema.boolean().default(true).description('是否把 /btw /side 的生成过程流式写入会话（逐段刷新到聊天里的旁路结果卡片）'),
+  streamIntervalMs: Schema.number().default(120).description('流式刷新最小间隔（毫秒），越小越实时但会话事件越多'),
 })
 
 export function apply(ctx, rawConfig = {}) {
@@ -35,6 +37,24 @@ export function apply(ctx, rawConfig = {}) {
               provider: cfg.provider,
               model: cfg.model,
               reasoningEffort: cfg.reasoningEffort,
+            })
+          }
+        } else if (event?.type === 'model/selection') {
+          const cfg = event?.data
+          if (cfg?.provider && cfg?.model) {
+            runner.observeRoute({
+              provider: cfg.provider,
+              model: cfg.model,
+              reasoningEffort: cfg.reasoningEffort,
+            })
+          }
+        } else if (event?.type === 'assistant/message') {
+          const source = event?.data?.message?.source
+          if (source?.provider && source?.model) {
+            runner.observeRoute({
+              provider: source.provider,
+              model: source.model,
+              reasoningEffort: source.reasoningEffort,
             })
           }
         }
